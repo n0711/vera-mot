@@ -140,3 +140,23 @@ later independent review establishes a valid exclusion reason.
 Synthetic comparison and CLI tests run with:
 
     python -m pytest -q tests/test_uavdt_gt_compare.py
+
+### Reviewing discrepancies (report schema v2)
+
+The report now includes `discrepancy_examples` for `missing_reference`,
+`extra_reference` and `changed_geometry`. Each example identifies the frame
+and sequence-local identity, with source and reference xywh values. An absent
+row has a null box. Geometry is encoded as decimal strings to preserve exact
+values without float rounding.
+
+`--max-examples N` controls the maximum examples **per category** (default 10,
+accepted range 0-1000). Examples are selected in ascending numeric frame/identity
+order, independent of input row order. `omitted_examples` records the remaining
+count for each category. Use 0 for counts only. Limits never change full-input
+counts, structural-match decisions or exit status. Selection retains at most N
+keys per category; parsing still holds all input rows for exact comparison.
+
+Schema v2 adds these details to the v1 counts and provenance. Reports now expose
+bounded annotation identities and geometry, so review before sharing them.
+A mismatch is evidence to investigate, not permission to modify original GT
+or infer toolkit retention/ignore policies.

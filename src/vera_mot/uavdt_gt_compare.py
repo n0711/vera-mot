@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -37,19 +38,45 @@ def _rows(text: str) -> dict[tuple[int, int], tuple[Decimal, ...]]:
     return rows
 
 
-def compare_converted_text(converted: str, reference: str) -> dict:
+def compare_converted_text(converted: str, reference: str, *,
+                           max_examples: int = 10) -> dict:
     """Compare exact numeric geometry by frame/identity, independent of row order.
 
     Empty reference exports are reported as missing all source observations.
     Trailing numeric metadata is validated but excluded from the comparison.
     """
+    if type(max_examples) is not int or not 0 <= max_examples <= 1000:
+        raise AuditError("max_examples must be an integer between 0 and 1000")
     expected = _rows(converted)
     actual = _rows(reference)
     common = expected.keys() & actual.keys()
     changed = sum(expected[key] != actual[key] for key in common)
     missing = len(expected.keys() - actual.keys())
     extra = len(actual.keys() - expected.keys())
+    categories = {
+        "missing_reference": (key for key in expected if key not in actual),
+        "extra_reference": (key for key in actual if key not in expected),
+        "changed_geometry": (key for key in common if expected[key] != actual[key]),
+    }
+    examples = {}
+    for category, keys in categories.items():
+        examples[category] = [
+            {
+                "frame": key[0], "identity": key[1],
+                # Decimal strings preserve exact geometry without float rounding.
+                "source_xywh": [str(v) for v in expected[key]] if key in expected else None,
+                "reference_xywh": [str(v) for v in actual[key]] if key in actual else None,
+            }
+            for key in heapq.nsmallest(max_examples, keys)
+        ]
     return {
+        "discrepancy_examples": examples,
+        "example_limit_per_category": max_examples,
+        "omitted_examples": {
+            "missing_reference": missing - len(examples["missing_reference"]),
+            "extra_reference": extra - len(examples["extra_reference"]),
+            "changed_geometry": changed - len(examples["changed_geometry"]),
+        },
         "structural_match": missing == extra == changed == 0,
         "source_rows": len(expected),
         "reference_rows": len(actual),
@@ -61,20 +88,22 @@ def compare_converted_text(converted: str, reference: str) -> dict:
 
 
 def compare_files(project_root: Path, *, sequence: str, source: Path,
-                  reference: Path, ignore_regions: Path | None = None) -> dict:
+                  reference: Path, ignore_regions: Path | None = None,
+                  max_examples: int = 10) -> dict:
     """Enforce existing validation-split/inventory gates and fingerprint inputs."""
     converted, provenance = prepare_conversion(project_root, sequence=sequence, source=source)
     if reference.name != f"{sequence}_gt.txt":
         raise AuditError("reference filename must be <sequence>_gt.txt")
     reference_bytes = reference.read_bytes()
-    comparison = compare_converted_text(converted, reference_bytes.decode("utf-8"))
+    comparison = compare_converted_text(converted, reference_bytes.decode("utf-8"),
+                                        max_examples=max_examples)
     ignore_sha = None
     if ignore_regions is not None:
         if ignore_regions.name != f"{sequence}_gt_ignore.txt":
             raise AuditError("ignore filename must be <sequence>_gt_ignore.txt")
         ignore_sha = hashlib.sha256(ignore_regions.read_bytes()).hexdigest()
     return {
-        "schema_version": "uavdt-gt-structural-comparison-v1",
+        "schema_version": "uavdt-gt-structural-comparison-v2",
         "sequence": sequence,
         "status": "structural_comparison_only",
         **comparison,

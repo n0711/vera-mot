@@ -20,11 +20,14 @@ def main() -> int:
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--reference", required=True, type=Path)
     parser.add_argument("--ignore-regions", type=Path)
+    parser.add_argument("--max-examples", type=int, default=10,
+                        help="Examples per discrepancy category, 0-1000 (default: 10)")
     args = parser.parse_args()
     try:
         report = compare_files(
             ROOT, sequence=args.sequence, source=args.source,
             reference=args.reference, ignore_regions=args.ignore_regions,
+            max_examples=args.max_examples,
         )
     except (AuditError, OSError, ValueError, UnicodeError) as exc:
         parser.error(str(exc))
