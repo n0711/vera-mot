@@ -160,3 +160,18 @@ Schema v2 adds these details to the v1 counts and provenance. Reports now expose
 bounded annotation identities and geometry, so review before sharing them.
 A mismatch is evidence to investigate, not permission to modify original GT
 or infer toolkit retention/ignore policies.
+
+### Binding conversion provenance to validated bytes
+
+The converter reads each source annotation, split configuration and inventory
+file once. Parsing, validation and SHA-256 fingerprints use those same captured
+bytes, including original line endings. A later replacement or removal of a
+file cannot cause the report to fingerprint a different version from the one
+used for conversion. Reference-export comparison already parses and hashes the
+same captured reference bytes.
+
+This binds each fingerprint to the bytes consumed. It does not lock files,
+provide an atomic snapshot across different files, or prove that paths still
+contain those bytes after conversion. Keep experiment inputs immutable and
+verify hashes when reusing them. Source authenticity, authorization and
+annotation semantics still require independent evidence.
