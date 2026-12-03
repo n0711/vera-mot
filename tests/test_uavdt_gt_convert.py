@@ -148,3 +148,74 @@ def test_output_hash_verification_and_missing_dir(fake_project, tmp_path):
     with pytest.raises(AuditError, match="hash"):
         write_conversion(results, sequence="M0201", converted=out + "bad", report=report)
     assert list(results.iterdir()) == []
+
+
+@pytest.mark.parametrize("input_name,hash_field", [
+    ("source", "source_sha256"),
+    ("configs/uavdt_reid_split.yaml", "split_configuration_sha256"),
+    ("docs/uavdt_mot_audit.json", "source_inventory_sha256"),
+])
+@pytest.mark.parametrize("change", ["replace", "remove"])
+def test_provenance_binds_parsed_bytes_when_input_changes(
+    fake_project, monkeypatch, input_name, hash_field, change,
+):
+    from vera_mot import uavdt_gt_convert as converter
+
+    root, original = fake_project
+    target = original if input_name == "source" else root / input_name
+    original_bytes = target.read_bytes()
+    real_convert = converter.convert_text
+
+    def mutate_after_read(text, *, frame_count):
+        # All three inputs have been read by this point. Simulate an external
+        # replacement/removal before the provenance report is assembled.
+        if change == "replace":
+            target.write_bytes(b"replacement that was never validated\n")
+        else:
+            target.unlink()
+        return real_convert(text, frame_count=frame_count)
+
+    monkeypatch.setattr(converter, "convert_text", mutate_after_read)
+    output, report = prepare_conversion(root, sequence="M0201", source=original)
+    assert output == EXPECTED
+    assert report[hash_field] == hashlib.sha256(original_bytes).hexdigest()
+    assert report["converted_sha256"] == hashlib.sha256(EXPECTED.encode()).hexdigest()
+
+
+def test_fingerprints_preserve_raw_crlf_bytes(fake_project):
+    root, original = fake_project
+    paths_and_fields = [
+        (original, "source_sha256"),
+        (root / "configs/uavdt_reid_split.yaml", "split_configuration_sha256"),
+        (root / "docs/uavdt_mot_audit.json", "source_inventory_sha256"),
+    ]
+    for path, _ in paths_and_fields:
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n") + b"\r\n")
+    before = {path: path.read_bytes() for path, _ in paths_and_fields}
+    output, report = prepare_conversion(root, sequence="M0201", source=original)
+    assert output == EXPECTED
+    for path, field in paths_and_fields:
+        assert report[field] == hashlib.sha256(before[path]).hexdigest()
+        assert path.read_bytes() == before[path]
+
+
+@pytest.mark.parametrize("path", [
+    "configs/uavdt_reid_split.yaml", "docs/uavdt_mot_audit.json",
+])
+@pytest.mark.parametrize("payload", [b"\xff", b"{invalid", b"[]", None])
+def test_invalid_metadata_snapshots_fail_closed(fake_project, path, payload):
+    root, original = fake_project
+    target = root / path
+    if payload is None:
+        target.unlink()
+    else:
+        target.write_bytes(payload)
+    with pytest.raises(AuditError, match="missing or invalid|must contain an object"):
+        prepare_conversion(root, sequence="M0201", source=original)
+
+
+def test_invalid_utf8_source_fails_closed(fake_project):
+    root, original = fake_project
+    original.write_bytes(b"\xff")
+    with pytest.raises(AuditError, match="source annotation cannot be read"):
+        prepare_conversion(root, sequence="M0201", source=original)

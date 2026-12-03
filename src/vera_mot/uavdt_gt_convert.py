@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vera_mot.reid_ablation_audit import AuditError
-from vera_mot.reid_eval_preflight import _read_json, _validate_sequence, file_sha256
+from vera_mot.reid_eval_preflight import _validate_sequence
 
 SCHEMA = "uavdt-nine-column-to-trackeval-single-vehicle-v1"
 # Explicit source-code domains. These are source IDs, not MOTChallenge class IDs.
@@ -137,18 +137,32 @@ def convert_text(text: str, *, frame_count: int) -> tuple[str, dict]:
     }
 
 
+def _json_snapshot(path: Path, label: str) -> tuple[dict, str]:
+    """Parse and fingerprint the same bytes, without reopening the input."""
+    try:
+        raw = path.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise AuditError(f"missing or invalid {label}") from exc
+    if not isinstance(data, dict):
+        raise AuditError(f"{label} must contain an object")
+    return data, hashlib.sha256(raw).hexdigest()
+
+
 def prepare_conversion(project_root: Path, *, sequence: str, source: Path) -> tuple[str, dict]:
     """Enforce frozen validation split and source-inventory size before output."""
     root = Path(project_root)
     config = root / "configs/uavdt_reid_split.yaml"
     audit = root / "docs/uavdt_mot_audit.json"
-    record = _validate_sequence(sequence, _read_json(config, "frozen split config"),
-                                _read_json(audit, "original sequence inventory"))
+    split, split_sha256 = _json_snapshot(config, "frozen split config")
+    inventory, inventory_sha256 = _json_snapshot(audit, "original sequence inventory")
+    record = _validate_sequence(sequence, split, inventory)
     source = Path(source)
     if source.name != sequence + SOURCE_SUFFIX:
         raise AuditError("input must be the original *_gt_whole.txt for this sequence")
     try:
-        text = source.read_text(encoding="utf-8")
+        source_bytes = source.read_bytes()
+        text = source_bytes.decode("utf-8")
     except (OSError, UnicodeError) as exc:
         raise AuditError("original source annotation cannot be read") from exc
     converted, stats = convert_text(text, frame_count=record["frames"])
@@ -160,9 +174,9 @@ def prepare_conversion(project_root: Path, *, sequence: str, source: Path) -> tu
         "sequence": sequence,
         "source_type": "original_nine_column_gt_whole",
         "output_type": "pinned_trackeval_motchallenge_single_vehicle_alias",
-        "source_sha256": file_sha256(source),
-        "split_configuration_sha256": file_sha256(config),
-        "source_inventory_sha256": file_sha256(audit),
+        "source_sha256": hashlib.sha256(source_bytes).hexdigest(),
+        "split_configuration_sha256": split_sha256,
+        "source_inventory_sha256": inventory_sha256,
         **stats,
         "trackeval_pinned_commit": "12c8791b303e0a0b50f753af204249e622d0281a",
         "policy": {

@@ -108,3 +108,70 @@ These fractions are regression expectations for fabricated tracks.
   provide tracking performance evidence.
 
 The historical 20-sequence frozen no-ReID baseline is unchanged.
+
+## Structural comparison with a reference export
+
+Run this read-only check on an authorized toolkit export in ten-column MOT
+format with mark 1 and class 1, after the source inventory and split gates pass:
+
+    python scripts/compare_uavdt_gt.py \
+      --sequence M0201 \
+      --source /authorized/UAVDT/GT/M0201_gt_whole.txt \
+      --reference /authorized/toolkit/GT/M0201_gt.txt \
+      --ignore-regions /authorized/toolkit/GT/M0201_gt_ignore.txt
+
+The command emits JSON on stdout and writes no files. Exit 0 means all
+frame/identity keys and exact numeric xywh boxes match. Exit 1 reports structural
+differences, with counts of missing reference rows, extra reference rows and
+changed boxes. Exit 2 indicates invalid inputs. Duplicate keys, fractional
+frame/identity indices, invalid dimensions, nonfinite values and unsupported
+mark/class values are rejected. An empty reference reports all source rows
+missing. Numeric formatting and row ordering do not affect the comparison.
+The last two numeric metadata fields are excluded from comparison.
+
+The report includes conversion provenance and a hash of the reference bytes
+used in the comparison. The optional ignore file is fingerprinted as opaque
+bytes. Its presence does not validate its contents or apply ignore filtering.
+A structural match leaves source authenticity, code semantics, retention
+decisions, ignore-region equivalence and annotation-to-video alignment open.
+A source observation omitted by the toolkit is reported as missing, even if
+later independent review establishes a valid exclusion reason.
+
+Synthetic comparison and CLI tests run with:
+
+    python -m pytest -q tests/test_uavdt_gt_compare.py
+
+### Reviewing discrepancies (report schema v2)
+
+The report now includes `discrepancy_examples` for `missing_reference`,
+`extra_reference` and `changed_geometry`. Each example identifies the frame
+and sequence-local identity, with source and reference xywh values. An absent
+row has a null box. Geometry is encoded as decimal strings to preserve exact
+values without float rounding.
+
+`--max-examples N` controls the maximum examples **per category** (default 10,
+accepted range 0-1000). Examples are selected in ascending numeric frame/identity
+order, independent of input row order. `omitted_examples` records the remaining
+count for each category. Use 0 for counts only. Limits never change full-input
+counts, structural-match decisions or exit status. Selection retains at most N
+keys per category; parsing still holds all input rows for exact comparison.
+
+Schema v2 adds these details to the v1 counts and provenance. Reports now expose
+bounded annotation identities and geometry, so review before sharing them.
+A mismatch is evidence to investigate, not permission to modify original GT
+or infer toolkit retention/ignore policies.
+
+### Binding conversion provenance to validated bytes
+
+The converter reads each source annotation, split configuration and inventory
+file once. Parsing, validation and SHA-256 fingerprints use those same captured
+bytes, including original line endings. A later replacement or removal of a
+file cannot cause the report to fingerprint a different version from the one
+used for conversion. Reference-export comparison already parses and hashes the
+same captured reference bytes.
+
+This binds each fingerprint to the bytes consumed. It does not lock files,
+provide an atomic snapshot across different files, or prove that paths still
+contain those bytes after conversion. Keep experiment inputs immutable and
+verify hashes when reusing them. Source authenticity, authorization and
+annotation semantics still require independent evidence.
