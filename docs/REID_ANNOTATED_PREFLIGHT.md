@@ -93,3 +93,20 @@ python -m pytest -q -m 'not integration' tests/test_reid_eval_preflight.py
 Fixtures use a 3-frame **fabricated** UAVDT-style manifest and invented track
 rows plus arbitrary placeholder video bytes. They exercise strict validation
 and source-byte matching only. These values are not scientific outcomes.
+
+## Provenance for consumed annotation bytes
+
+Preflight now parses and fingerprints the same captured bytes for its split
+configuration, original sequence inventory and ground-truth annotations. A later
+replacement or removal of an input cannot attach a different file version's
+hash to the validated annotation counts. Hashes preserve raw line endings and
+blank lines; annotation parsing retains LF, CRLF and CR support. The existing
+`inspect_uavdt_gt` counts-only API and preflight report schema remain unchanged.
+
+This captures each file separately, not an atomic snapshot across files, and
+does not lock inputs or establish that a path still contains those bytes later.
+The annotation file is held in memory while it is inspected. Keep experiment
+inputs immutable and verify hashes before reuse. This change covers annotation,
+split and inventory provenance; it does not strengthen the separate paired-run
+audit's implementation or establish source authenticity, authorization,
+GT-to-video alignment or real tracking performance.

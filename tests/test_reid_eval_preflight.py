@@ -216,3 +216,74 @@ def test_original_inputs_are_unchanged(experiment):
     before = [path.read_bytes() for path in input_paths]
     execute(experiment)
     assert before == [path.read_bytes() for path in input_paths]
+
+
+@pytest.mark.parametrize("input_name,hash_field", [
+    ("ground_truth", "ground_truth"),
+    ("configs/uavdt_reid_split.yaml", "frozen_split"),
+    ("docs/uavdt_mot_audit.json", "original_sequence_audit"),
+])
+@pytest.mark.parametrize("change", ["replace", "remove"])
+def test_report_hashes_bind_validated_bytes(experiment, monkeypatch, input_name, hash_field, change):
+    from vera_mot import reid_eval_preflight as preflight
+
+    target = (experiment["ground_truth"] if input_name == "ground_truth"
+              else experiment["project_root"] / input_name)
+    before = target.read_bytes()
+    positive_index = preflight._positive_index
+    changed = False
+
+    def mutate_during_parsing(field, source):
+        nonlocal changed
+        if not changed:
+            changed = True
+            if change == "replace":
+                replacement = target.with_name(target.name + ".replacement")
+                replacement.write_bytes(b"not the bytes validated by this run\n")
+                replacement.replace(target)
+            else:
+                target.unlink()
+        return positive_index(field, source)
+
+    monkeypatch.setattr(preflight, "_positive_index", mutate_during_parsing)
+    report = execute(experiment)
+    assert changed
+    assert report["ground_truth"]["annotation_count"] == 3
+    assert report["inputs_sha256"][hash_field] == hashlib.sha256(before).hexdigest()
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n", b"\r"])
+def test_raw_line_endings_and_public_inspector(experiment, newline):
+    from vera_mot.reid_eval_preflight import inspect_uavdt_gt
+
+    paths = {
+        "ground_truth": experiment["ground_truth"],
+        "frozen_split": experiment["project_root"] / "configs/uavdt_reid_split.yaml",
+        "original_sequence_audit": experiment["project_root"] / "docs/uavdt_mot_audit.json",
+    }
+    for path in paths.values():
+        path.write_bytes(path.read_bytes().replace(b"\n", newline) + newline)
+    before = {key: path.read_bytes() for key, path in paths.items()}
+    report = execute(experiment)
+    assert inspect_uavdt_gt(paths["ground_truth"], frame_count=3) == report["ground_truth"]
+    for key, raw in before.items():
+        assert report["inputs_sha256"][key] == hashlib.sha256(raw).hexdigest()
+        assert paths[key].read_bytes() == raw
+
+
+@pytest.mark.parametrize("name", ["configs/uavdt_reid_split.yaml", "docs/uavdt_mot_audit.json"])
+@pytest.mark.parametrize("payload", [b"\xff", b"{broken", b"[]", None])
+def test_invalid_metadata_snapshots_rejected(experiment, name, payload):
+    path = experiment["project_root"] / name
+    if payload is None:
+        path.unlink()
+    else:
+        path.write_bytes(payload)
+    with pytest.raises(AuditError, match="missing or invalid|must contain an object"):
+        execute(experiment)
+
+
+def test_invalid_utf8_gt_rejected(experiment):
+    experiment["ground_truth"].write_bytes(b"\xff")
+    with pytest.raises(AuditError, match="unreadable UAVDT ground truth"):
+        execute(experiment)
