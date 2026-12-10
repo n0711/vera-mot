@@ -66,3 +66,18 @@ in separate evidence categories.
 This CPU-only test uses invented MOT/provenance fixtures. Pinned BoT-SORT
 runtime execution and annotated vehicle identity evaluation remain separate,
 unverified evidence gates.
+
+## Fingerprints bound to inspected bytes
+
+Each MOT output and its provenance JSON are read once. Parsing, validation and
+SHA-256 use the same captured bytes, so a replacement or removal after reading
+cannot attach an unvalidated file version's hash to passing counts. Raw hashes
+include original line endings and blank lines. Invalid UTF-8 produces an
+`AuditError`, just like other unreadable inputs. The report schema and public
+`audit_pair` API remain unchanged; M4.8 preflight inherits these fingerprints.
+
+This is a per-file byte capture, not a simultaneous snapshot of both runs or a
+file lock. It does not certify that a path still contains those bytes after the
+audit, or that files were unchanged while being read. Keep input artifacts
+immutable and verify recorded hashes before reuse. Self-reported video,
+detector and checkpoint hashes still do not prove source authenticity.

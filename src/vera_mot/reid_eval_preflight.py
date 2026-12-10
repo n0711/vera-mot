@@ -6,6 +6,7 @@ calculating identity metrics or changing the frozen no-ReID benchmark.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import re
@@ -30,14 +31,20 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _read_json(path: Path, label: str) -> dict:
+def _read_json_snapshot(path: Path, label: str) -> tuple[dict, str]:
+    """Validate and fingerprint exactly the same captured bytes."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError) as exc:
         raise AuditError(f"missing or invalid {label}") from exc
     if not isinstance(data, dict):
         raise AuditError(f"{label} must contain an object")
-    return data
+    return data, hashlib.sha256(raw).hexdigest()
+
+
+def _read_json(path: Path, label: str) -> dict:
+    return _read_json_snapshot(path, label)[0]
 
 
 def _validate_sequence(sequence: str, config: dict, audit: dict) -> dict:
@@ -93,7 +100,7 @@ def _positive_index(field: str, source: str) -> int:
     return int(value)
 
 
-def inspect_uavdt_gt(path: Path, *, frame_count: int) -> dict[str, int]:
+def _inspect_uavdt_gt_snapshot(path: Path, *, frame_count: int) -> tuple[dict[str, int], str]:
     """Read original nine-column UAVDT MOT ground truth without reinterpreting codes.
 
     Columns 7-9 remain uninterpreted source codes, not MOTChallenge 'confidence,
@@ -104,7 +111,9 @@ def inspect_uavdt_gt(path: Path, *, frame_count: int) -> dict[str, int]:
     identity_set: set[int] = set()
     count = 0
     try:
-        with path.open("r", encoding="utf-8") as handle:
+        raw = path.read_bytes()
+        # Universal newlines retain the public parser's LF/CRLF/CR behavior.
+        with io.StringIO(raw.decode("utf-8"), newline=None) as handle:
             for line_number, line in enumerate(handle, start=1):
                 if not line.strip():
                     continue
@@ -130,7 +139,7 @@ def inspect_uavdt_gt(path: Path, *, frame_count: int) -> dict[str, int]:
                 frame_set.add(frame)
                 identity_set.add(identity)
                 count += 1
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise AuditError("missing or unreadable UAVDT ground truth") from exc
     if not count:
         raise AuditError("empty UAVDT ground-truth annotations")
@@ -139,7 +148,12 @@ def inspect_uavdt_gt(path: Path, *, frame_count: int) -> dict[str, int]:
         "annotated_frame_count": len(frame_set),
         "sequence_local_identity_count": len(identity_set),
         "maximum_annotated_frame": max(frame_set),
-    }
+    }, hashlib.sha256(raw).hexdigest()
+
+
+def inspect_uavdt_gt(path: Path, *, frame_count: int) -> dict[str, int]:
+    """Return annotation counts, preserving the existing public API."""
+    return _inspect_uavdt_gt_snapshot(path, frame_count=frame_count)[0]
 
 
 def build_preflight(
@@ -166,8 +180,8 @@ def build_preflight(
     project_root = Path(project_root)
     config_path = project_root / "configs/uavdt_reid_split.yaml"
     audit_path = project_root / "docs/uavdt_mot_audit.json"
-    config = _read_json(config_path, "frozen split configuration")
-    source_audit = _read_json(audit_path, "original sequence audit")
+    config, config_sha = _read_json_snapshot(config_path, "frozen split configuration")
+    source_audit, audit_sha = _read_json_snapshot(audit_path, "original sequence audit")
     record = _validate_sequence(sequence, config, source_audit)
 
     ground_truth = Path(ground_truth)
@@ -188,7 +202,8 @@ def build_preflight(
         expected_threshold, rel_tol=0, abs_tol=1e-12
     ):
         raise AuditError("quality threshold deviates from predeclared value")
-    gt_stats = inspect_uavdt_gt(ground_truth, frame_count=shared["frame_count"])
+    gt_stats, gt_sha = _inspect_uavdt_gt_snapshot(
+        ground_truth, frame_count=shared["frame_count"])
     if gt_stats["annotation_count"] != record["gt_rows"]:
         raise AuditError("original UAVDT annotation row count mismatch")
 
@@ -201,9 +216,9 @@ def build_preflight(
         "expected_threshold": expected_threshold,
         "frame_count": shared["frame_count"],
         "inputs_sha256": {
-            "frozen_split": file_sha256(config_path),
-            "original_sequence_audit": file_sha256(audit_path),
-            "ground_truth": file_sha256(ground_truth),
+            "frozen_split": config_sha,
+            "original_sequence_audit": audit_sha,
+            "ground_truth": gt_sha,
             "video": shared["input_video_sha256"],
             "detections": shared["input_detection_sha256"],
             "ungated_mot": paired["ungated"]["mot_sha256"],

@@ -24,27 +24,20 @@ class AuditError(ValueError):
     """An input, provenance, or comparability invariant failed."""
 
 
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _provenance_path(mot_path: Path) -> Path:
     # Exactly matches run_botsort_reid_detections.py's with_suffix contract.
     return mot_path.with_suffix(".provenance.json")
 
 
-def _read_provenance(path: Path) -> dict[str, Any]:
+def _read_provenance(path: Path) -> tuple[dict[str, Any], str]:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        data = path.read_bytes()
+        raw = json.loads(data.decode("utf-8"))
     except (OSError, ValueError) as exc:
         raise AuditError(f"cannot read provenance: {path}") from exc
     if not isinstance(raw, dict):
         raise AuditError(f"provenance must be a JSON object: {path}")
-    return raw
+    return raw, hashlib.sha256(data).hexdigest()
 
 
 def _nonnegative_integer(data: dict, key: str) -> int:
@@ -63,10 +56,11 @@ def _sha256_field(data: dict, name: str) -> str:
     return value
 
 
-def _read_tracks(path: Path, frame_count: int) -> list[MotRow]:
+def _read_tracks(path: Path, frame_count: int) -> tuple[list[MotRow], str]:
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
+        data = path.read_bytes()
+        lines = data.decode("utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
         raise AuditError(f"cannot read MOT output: {path}") from exc
     rows: list[MotRow] = []
     seen: set[tuple[int, int]] = set()
@@ -101,7 +95,7 @@ def _read_tracks(path: Path, frame_count: int) -> list[MotRow]:
             raise AuditError(f"{path}:{line_number}: duplicate track ID in frame")
         seen.add(key)
         rows.append(row)
-    return rows
+    return rows, hashlib.sha256(data).hexdigest()
 
 
 def _validate_gate(gate: Any) -> dict:
@@ -149,7 +143,7 @@ def _summarize_tracks(rows: list[MotRow]) -> dict[str, int]:
 
 def _validate_run(mot: Path, *, mode: str, gated: bool) -> tuple[dict, dict]:
     metadata_path = _provenance_path(mot)
-    prov = _read_provenance(metadata_path)
+    prov, provenance_sha256 = _read_provenance(metadata_path)
     if prov.get("scope") != SCOPE or prov.get("tracker") != "pinned_BoT-SORT":
         raise AuditError(f"unsupported tracker/evidence scope: {mot}")
     if prov.get("mode") != mode or not isinstance(prov.get("embedding"), str) or not prov["embedding"]:
@@ -163,7 +157,7 @@ def _validate_run(mot: Path, *, mode: str, gated: bool) -> tuple[dict, dict]:
         raise AuditError("source video must contain frames")
     for field in ("encoder_calls", "extracted_embeddings", "reported_track_observations", "tentative_unique_ids"):
         _nonnegative_integer(prov, field)
-    rows = _read_tracks(mot, frames)
+    rows, mot_sha256 = _read_tracks(mot, frames)
     stats = _summarize_tracks(rows)
     if prov["reported_track_observations"] != stats["observations"] or (
         prov["tentative_unique_ids"] != stats["tentative_track_ids"]
@@ -174,8 +168,8 @@ def _validate_run(mot: Path, *, mode: str, gated: bool) -> tuple[dict, dict]:
     elif prov.get("quality_gate") is not None:
         raise AuditError("ungated run unexpectedly contains quality-gate evidence")
     return prov, {
-        "mot_sha256": _file_sha256(mot),
-        "provenance_sha256": _file_sha256(metadata_path),
+        "mot_sha256": mot_sha256,
+        "provenance_sha256": provenance_sha256,
         "counts": stats,
     }
 
