@@ -126,3 +126,64 @@ def test_input_files_are_never_modified(tmp_path):
     before = [p.read_bytes() for p in paths]
     audit_pair(plain, gated)
     assert before == [p.read_bytes() for p in paths]
+
+
+@pytest.mark.parametrize("run_name", ["ungated", "gated"])
+@pytest.mark.parametrize("kind", ["mot", "provenance"])
+@pytest.mark.parametrize("change", ["replace", "remove"])
+def test_fingerprints_bind_parsed_run_bytes(tmp_path, monkeypatch, run_name, kind, change):
+    from vera_mot import reid_ablation_audit as audit
+
+    plain, gated = _run(tmp_path, "plain", False), _run(tmp_path, "gated", True)
+    target = plain if run_name == "ungated" else gated
+    if kind == "provenance":
+        target = target.with_suffix(".provenance.json")
+    before = target.read_bytes()
+    summarize = audit._summarize_tracks
+    calls = 0
+
+    def mutate_after_parsing(rows):
+        nonlocal calls
+        calls += 1
+        if calls == (1 if run_name == "ungated" else 2):
+            if change == "replace":
+                replacement = target.with_name(target.name + ".replacement")
+                replacement.write_bytes(b"not validated by this audit\n")
+                replacement.replace(target)
+            else:
+                target.unlink()
+        return summarize(rows)
+
+    monkeypatch.setattr(audit, "_summarize_tracks", mutate_after_parsing)
+    report = audit_pair(plain, gated)
+    assert calls == 2
+    assert report[run_name][kind + "_sha256"] == hashlib.sha256(before).hexdigest()
+    assert report[run_name]["counts"]["observations"] == 2
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n", b"\r"])
+def test_raw_run_fingerprints_preserve_line_endings(tmp_path, newline):
+    plain, gated = _run(tmp_path, "plain", False), _run(tmp_path, "gated", True)
+    snapshots = {}
+    for name, mot in [("ungated", plain), ("gated", gated)]:
+        for kind, path in [("mot", mot), ("provenance", mot.with_suffix(".provenance.json"))]:
+            raw = path.read_bytes().replace(b"\n", newline) + newline
+            path.write_bytes(raw)
+            snapshots[name, kind] = raw
+    report = audit_pair(plain, gated)
+    for (name, kind), raw in snapshots.items():
+        assert report[name][kind + "_sha256"] == hashlib.sha256(raw).hexdigest()
+        assert report[name]["counts"]["observations"] == 2
+
+
+@pytest.mark.parametrize("kind", ["mot", "provenance"])
+@pytest.mark.parametrize("payload", [b"\xff", None])
+def test_unreadable_run_inputs_fail_with_audit_error(tmp_path, kind, payload):
+    plain, gated = _run(tmp_path, "plain", False), _run(tmp_path, "gated", True)
+    target = gated if kind == "mot" else gated.with_suffix(".provenance.json")
+    if payload is None:
+        target.unlink()
+    else:
+        target.write_bytes(payload)
+    with pytest.raises(AuditError, match="cannot read"):
+        audit_pair(plain, gated)

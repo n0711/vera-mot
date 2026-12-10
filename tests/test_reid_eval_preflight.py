@@ -287,3 +287,27 @@ def test_invalid_utf8_gt_rejected(experiment):
     experiment["ground_truth"].write_bytes(b"\xff")
     with pytest.raises(AuditError, match="unreadable UAVDT ground truth"):
         execute(experiment)
+
+
+def test_preflight_retains_paired_audit_snapshot_hashes(experiment, monkeypatch):
+    from vera_mot import reid_ablation_audit as audit
+
+    mot = experiment["gated"]
+    provenance = mot.with_suffix(".provenance.json")
+    before = {"gated_mot": digest(mot), "gated_provenance": digest(provenance)}
+    summarize = audit._summarize_tracks
+    calls = 0
+
+    def mutate_after_parsing(rows):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            mot.write_bytes(b"replacement MOT")
+            provenance.write_bytes(b"replacement provenance")
+        return summarize(rows)
+
+    monkeypatch.setattr(audit, "_summarize_tracks", mutate_after_parsing)
+    report = execute(experiment)
+    for field, sha in before.items():
+        assert report["inputs_sha256"][field] == sha
+    assert report["paired_input_consistency"] is True

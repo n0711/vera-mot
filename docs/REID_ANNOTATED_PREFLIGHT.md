@@ -106,7 +106,8 @@ blank lines; annotation parsing retains LF, CRLF and CR support. The existing
 This captures each file separately, not an atomic snapshot across files, and
 does not lock inputs or establish that a path still contains those bytes later.
 The annotation file is held in memory while it is inspected. Keep experiment
-inputs immutable and verify hashes before reuse. This change covers annotation,
-split and inventory provenance; it does not strengthen the separate paired-run
-audit's implementation or establish source authenticity, authorization,
-GT-to-video alignment or real tracking performance.
+inputs immutable and verify hashes before reuse. The paired-run audit likewise
+parses and fingerprints the same captured bytes
+for each MOT output and provenance file; preflight carries those fingerprints
+into its report. These checks do not establish source authenticity,
+authorization, GT-to-video alignment or real tracking performance.
